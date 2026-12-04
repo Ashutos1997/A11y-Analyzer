@@ -631,13 +631,39 @@
       }
     });
 
-    // Fieldsets for radio/checkbox groups
+    // Fieldsets for multi-option radio/checkbox groups (exempts single standalone checkboxes like consent opt-ins)
+    const controlGroups = new Map();
+    const formIds = new WeakMap();
+    let nextFormId = 1;
+    function getScopeId(el) {
+      const scope = el.closest("form") || el.parentElement || document.body;
+      if (!formIds.has(scope)) formIds.set(scope, nextFormId++);
+      return formIds.get(scope);
+    }
+
     document.querySelectorAll("input[type='radio'], input[type='checkbox']").forEach((input) => {
-      if (!input.closest("fieldset")) {
-        counts.ungrouped++;
-        issues.push({ severity: "warning", message: `${input.type} input is not inside a <fieldset> group. Groups of interactive controls need a container and legend label.`, wcag: "1.3.1", element: getSelector(input), snippet: getHtmlSnippet(input) });
-        deductions += 5;
-      }
+      if (isHiddenFromAT(input)) return;
+      if (input.closest("fieldset, [role='group'], [role='radiogroup']")) return;
+      const name = (input.getAttribute("name") || "").trim();
+      const key = name
+        ? `${getScopeId(input)}|${input.type}|name:${name}`
+        : `${getScopeId(input)}|${input.type}|parent:${getScopeId(input.parentElement || input)}`;
+      if (!controlGroups.has(key)) controlGroups.set(key, []);
+      controlGroups.get(key).push(input);
+    });
+
+    controlGroups.forEach((group) => {
+      if (group.length < 2) return; // Single standalone checkbox/radio does not require a <fieldset>
+      counts.ungrouped += group.length;
+      const first = group[0];
+      issues.push({
+        severity: "warning",
+        message: `Group of ${group.length} ${first.type} inputs is not inside a <fieldset> with a <legend> (or role="group").`,
+        wcag: "1.3.1",
+        element: getSelector(first),
+        snippet: getHtmlSnippet(first)
+      });
+      deductions += 5;
     });
 
     score = Math.max(0, 100 - deductions);
@@ -1243,42 +1269,56 @@
     return { score, issues, counts };
   }
 
-  // 12. Touch Targets Check (weight 8)
+  // 12. Touch Targets Check (weight 8 — Desktop 24px WCAG 2.2 AA / Mobile 44px)
   function checkTouchTargets() {
     const issues = [];
     let score = 100;
     let deductions = 0;
-    const counts = { totalInteractive: 0, failures: 0 };
-    
-    const selectors = 'a[href], button, input, select, textarea, [role="button"], [role="link"], [role="checkbox"], [role="radio"], [tabindex]';
+    const isTouchOrMobile =
+      window.innerWidth <= 768 ||
+      (typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches);
+    const minTarget = isTouchOrMobile ? 44 : 24;
+    const criticalTarget = isTouchOrMobile ? 24 : 16;
+    const wcagCode = isTouchOrMobile ? "2.5.5" : "2.5.8";
+    const counts = { totalInteractive: 0, failures: 0, threshold: minTarget };
+
+    const selectors = 'a[href], button, input:not([type="hidden"]), select, textarea, [role="button"], [role="link"], [role="checkbox"], [role="radio"], [tabindex]:not([tabindex="-1"])';
     document.querySelectorAll(selectors).forEach((el) => {
       if (isHiddenFromAT(el)) return;
-      
+
+      // WCAG 2.2 SC 2.5.8 exempts inline links within running text on desktop
+      if (!isTouchOrMobile && el.tagName === "A") {
+        const display = getComputedStyle(el).display;
+        if (display === "inline" && el.closest("p, li, td, dd, blockquote")) return;
+      }
+
       const rect = el.getBoundingClientRect();
       const width = Math.round(rect.width);
       const height = Math.round(rect.height);
-      
+
       if (width === 0 && height === 0) return;
-      
+
       counts.totalInteractive++;
-      
-      if (width < 44 || height < 44) {
+
+      if (width < minTarget || height < minTarget) {
         counts.failures++;
         const minDimension = Math.min(width, height);
-        const severity = minDimension < 24 ? "critical" : "warning";
-        
+        const severity = minDimension < criticalTarget ? "critical" : "warning";
+
         issues.push({
           severity,
-          message: `Touch target size is too small (${width}x${height}px). Target sizes should be at least 44x44px for reliable touch activation.`,
-          wcag: "2.5.5",
+          message: isTouchOrMobile
+            ? `Touch target size is too small (${width}x${height}px). Mobile/touch targets should be at least 44x44px.`
+            : `Interactive target size is below 24x24px minimum (${width}x${height}px) for desktop pointer accuracy.`,
+          wcag: wcagCode,
           element: getSelector(el),
           snippet: getHtmlSnippet(el)
         });
-        
+
         deductions += severity === "critical" ? 8 : 4;
       }
     });
-    
+
     score = Math.max(0, 100 - Math.min(deductions, 100));
     return { score, issues, counts };
   }
@@ -1430,7 +1470,8 @@
     return {
       title: document.title || "(no title)",
       url: window.location.href,
-      domain: window.location.hostname,
+      domain: window.location.hostname || (window !== window.top ? "Preview Frame" : "localhost"),
+      isIframe: window !== window.top,
       lang: langAttr || null,
       https: window.location.protocol === "https:",
       viewport: !!viewport,
@@ -1743,27 +1784,32 @@
       { id: "headings",      label: "Auditing heading structure…",  pct: 40, fn: checkHeadings },
       { id: "links",         label: "Checking links & buttons…",    pct: 46, fn: checkLinksButtons },
       { id: "contrast",      label: "Checking color contrast…",    pct: 52, fn: checkContrast },
-      { id: "inlineLang",     label: "Checking inline languages…",   pct: 58, fn: checkInlineLang },
-      { id: "duplicateIds",   label: "Checking duplicate element IDs…", pct: 64, fn: checkDuplicateIds },
-      { id: "reducedMotion",  label: "Auditing animations & motion…",  pct: 70, fn: checkReducedMotion },
-      { id: "touchTargets",   label: "Measuring touch target sizes…", pct: 76, fn: checkTouchTargets },
-      { id: "autoplayMedia",  label: "Checking autoplaying media…",  pct: 82, fn: checkAutoplayMedia },
-      { id: "reflow",         label: "Simulating 400% zoom reflow…",  pct: 88, fn: checkReflow },
-      { id: "readingLevel",   label: "Analyzing reading level…",      pct: 95, fn: checkReadingLevel },
+      { id: "inlineLang",    label: "Checking inline languages…",   pct: 58, fn: checkInlineLang },
+      { id: "duplicateIds",  label: "Checking duplicate element IDs…", pct: 64, fn: checkDuplicateIds },
+      { id: "reducedMotion", label: "Auditing animations & motion…",  pct: 70, fn: checkReducedMotion },
+      { id: "touchTargets",  label: "Measuring touch target sizes…", pct: 76, fn: checkTouchTargets },
+      { id: "autoplayMedia", label: "Checking autoplaying media…",  pct: 82, fn: checkAutoplayMedia },
+      { id: "reflow",        label: "Simulating 400% zoom reflow…",  pct: 88, fn: checkReflow },
+      { id: "readingLevel",  label: "Analyzing reading level…",      pct: 94, fn: checkReadingLevel },
+      {
+        id: "designCraft",
+        label: "Checking typography, spacing & UI craft…",
+        pct: 98,
+        fn: () => (typeof window.runDesignChecks === "function" ? window.runDesignChecks() : null),
+      },
     ];
 
     const results = {};
 
     for (const step of steps) {
-      try { port.postMessage({ type: "PROGRESS", step: step.id, label: step.label, pct: step.pct }); } catch (_) {}
-      await new Promise((r) => setTimeout(r, 280));
+      if (port) {
+        try { port.postMessage({ type: "PROGRESS", step: step.id, label: step.label, pct: step.pct }); } catch (_) {}
+        await new Promise((r) => setTimeout(r, 200));
+      }
       results[step.id] = await step.fn();
     }
 
     // ── Weighted score calculation ──────────────────────────
-    // Suggested Rebalanced Weight Table (Sums to 100):
-    // landmarks (8), aria (9), images (8), forms (9), keyboard (9), headings (6), links (4), contrast (9)
-    // inlineLang (5), duplicateIds (5), reducedMotion (6), touchTargets (7), autoplayMedia (5), reflow (5), readingLevel (5)
     const weights = {
       landmarks: 8,
       aria: 9,
@@ -1779,18 +1825,18 @@
       touchTargets: 7,
       autoplayMedia: 5,
       reflow: 5,
-      readingLevel: 5
+      readingLevel: 5,
     };
     const totalWeight = Object.values(weights).reduce((a, b) => a + b, 0);
     const weightedScore = Object.entries(weights).reduce((acc, [key, w]) => {
       return acc + (results[key]?.score ?? 100) * (w / totalWeight);
     }, 0);
 
-    // ── Flatten all issues ──────────────────────────────────
+    // ── Flatten all A11y issues ─────────────────────────────
     const allIssues = [];
     for (const [cat, data] of Object.entries(results)) {
-      if (cat === "meta") continue;
-      (data.issues || []).forEach((issue) => {
+      if (cat === "meta" || cat === "designCraft") continue;
+      (data?.issues || []).forEach((issue) => {
         allIssues.push({ ...issue, category: cat });
       });
     }
@@ -1799,83 +1845,88 @@
     const warningCount  = allIssues.filter((i) => i.severity === "warning").length;
     const infoCount     = allIssues.filter((i) => i.severity === "info").length;
 
-    try {
-      port.postMessage({
-        type: "RESULT",
-        data: {
-          meta: results.meta,
-          scores: {
-            overall:        Math.round(weightedScore),
-            landmarks:      results.landmarks.score,
-            aria:           results.aria.score,
-            images:         results.images.score,
-            forms:          results.forms.score,
-            keyboard:       results.keyboard.score,
-            headings:       results.headings.score,
-            links:          results.links.score,
-            contrast:       results.contrast.score,
-            inlineLang:     results.inlineLang.score,
-            duplicateIds:   results.duplicateIds.score,
-            reducedMotion:  results.reducedMotion.score,
-            touchTargets:   results.touchTargets.score,
-            autoplayMedia:  results.autoplayMedia.score,
-            reflow:         results.reflow.score,
-            readingLevel:   results.readingLevel.score,
-          },
-          issues: allIssues,
-          summary: { critical: criticalCount, warning: warningCount, info: infoCount, total: allIssues.length },
-          foundCounts: {
-            landmarks:      results.landmarks.found,
-            images:         results.images.counts,
-            forms:          results.forms.counts,
-            keyboard:       results.keyboard.counts,
-            headings:       results.headings.counts,
-            links:          results.links.counts,
-            contrast:       results.contrast.counts,
-            inlineLang:     results.inlineLang.counts,
-            duplicateIds:   results.duplicateIds.counts,
-            reducedMotion:  results.reducedMotion.counts,
-            touchTargets:   results.touchTargets.counts,
-            autoplayMedia:  results.autoplayMedia.counts,
-            reflow:         results.reflow.counts,
-            readingLevel:   results.readingLevel.counts,
-          },
-        },
+    const payload = {
+      meta: results.meta,
+      scores: {
+        overall:        Math.round(weightedScore),
+        landmarks:      results.landmarks.score,
+        aria:           results.aria.score,
+        images:         results.images.score,
+        forms:          results.forms.score,
+        keyboard:       results.keyboard.score,
+        headings:       results.headings.score,
+        links:          results.links.score,
+        contrast:       results.contrast.score,
+        inlineLang:     results.inlineLang.score,
+        duplicateIds:   results.duplicateIds.score,
+        reducedMotion:  results.reducedMotion.score,
+        touchTargets:   results.touchTargets.score,
+        autoplayMedia:  results.autoplayMedia.score,
+        reflow:         results.reflow.score,
+        readingLevel:   results.readingLevel.score,
+      },
+      designCraft: results.designCraft,
+      issues: allIssues,
+      summary: { critical: criticalCount, warning: warningCount, info: infoCount, total: allIssues.length },
+      foundCounts: {
+        landmarks:      results.landmarks.found,
+        images:         results.images.counts,
+        forms:          results.forms.counts,
+        keyboard:       results.keyboard.counts,
+        headings:       results.headings.counts,
+        links:          results.links.counts,
+        contrast:       results.contrast.counts,
+        inlineLang:     results.inlineLang.counts,
+        duplicateIds:   results.duplicateIds.counts,
+        reducedMotion:  results.reducedMotion.counts,
+        touchTargets:   results.touchTargets.counts,
+        autoplayMedia:  results.autoplayMedia.counts,
+        reflow:         results.reflow.counts,
+        readingLevel:   results.readingLevel.counts,
+      },
+    };
+
+    if (port) {
+      try { port.postMessage({ type: "RESULT", data: payload }); } catch (_) {}
+    }
+    return payload;
+  }
+
+  // Expose for Playwright / terminal runner
+  window.runA11yAnalysis = () => runAnalysis(null);
+
+  // ── Port-based listener (guarded for Re-audit & non-Chrome envs) ──
+  if (typeof chrome !== "undefined" && chrome.runtime?.onConnect && !window.__a11yListenerBound) {
+    window.__a11yListenerBound = true;
+
+    chrome.runtime.onConnect.addListener(function onConnect(port) {
+      if (port.name !== "a11y-analysis") return;
+      if (window.__a11yAnalyzerPort) {
+        try { window.__a11yAnalyzerPort.disconnect(); } catch (_) {}
+      }
+      window.__a11yAnalyzerPort = port;
+
+      port.onMessage.addListener((msg) => {
+        if (msg.type === "START_ANALYSIS") {
+          runAnalysis(port);
+        } else if (msg.type === "START_FOCUS_OVERLAY") {
+          startFocusOverlay(port);
+        } else if (msg.type === "START_TAB_SIMULATION") {
+          startTabSimulation(port);
+        } else if (msg.type === "CLEAR_FOCUS_OVERLAY") {
+          focusOverlayActive = false;
+          const overlay = document.getElementById("a11y-focus-overlay");
+          if (overlay) overlay.remove();
+          try { port.postMessage({ type: "FOCUS_OVERLAY_CLEARED" }); } catch (_) {}
+        }
       });
-    } catch (_) {}
-  }
 
-  // ── Port-based listener ───────────────────────────────────
-  // Using long-lived ports instead of runtime.sendMessage so
-  // messages reliably reach the popup without a service worker.
-  if (window.__a11yAnalyzerPort) {
-    try { window.__a11yAnalyzerPort.disconnect(); } catch (_) {}
-  }
-
-  chrome.runtime.onConnect.addListener(function onConnect(port) {
-    if (port.name !== "a11y-analysis") return;
-    window.__a11yAnalyzerPort = port;
-
-    port.onMessage.addListener((msg) => {
-      if (msg.type === "START_ANALYSIS") {
-        runAnalysis(port);
-      } else if (msg.type === "START_FOCUS_OVERLAY") {
-        startFocusOverlay(port);
-      } else if (msg.type === "START_TAB_SIMULATION") {
-        startTabSimulation(port);
-      } else if (msg.type === "CLEAR_FOCUS_OVERLAY") {
+      port.onDisconnect.addListener(() => {
         focusOverlayActive = false;
         const overlay = document.getElementById("a11y-focus-overlay");
         if (overlay) overlay.remove();
-        try { port.postMessage({ type: "FOCUS_OVERLAY_CLEARED" }); } catch (_) {}
-      }
+      });
     });
-
-    port.onDisconnect.addListener(() => {
-      focusOverlayActive = false;
-      const overlay = document.getElementById("a11y-focus-overlay");
-      if (overlay) overlay.remove();
-    });
-  });
+  }
 
 })();

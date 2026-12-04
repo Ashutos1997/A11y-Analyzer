@@ -37,6 +37,8 @@ const elS3InfoHeadings  = document.getElementById("s3-info-headings");
 const elS3InfoViewport  = document.getElementById("s3-info-viewport");
 const elS3InfoProtocol  = document.getElementById("s3-info-protocol");
 const elS3CategoriesList = document.getElementById("s3-categories-list");
+const elS3DesignList     = document.getElementById("s3-design-list");
+const btnCopySkill       = document.getElementById("btn-copy-skill");
 
 // ── State ────────────────────────────────────────────────────
 let activeTab  = null;
@@ -107,7 +109,18 @@ const translations = {
     catReducedMotion: "Reduced Motion",
     catTouchTargets: "Touch Targets",
     catAutoplayMedia: "Autoplay Media",
-    catReflow: "Reflow Zoom"
+    catReflow: "Reflow Zoom",
+    loadingDesignCraft: "Checking typography, spacing & UI craft…",
+    sectionDesignCraft: "Design Craft",
+    btnCopySkill: "Copy for Skill",
+    btnCopied: "Copied for Skill!",
+    catDesignOverall: "Craft Overall",
+    catTypography: "Typography",
+    catSpacing: "Spacing Grid",
+    catCornerRadius: "Corner Radius",
+    catEthics: "Ethics & CTAs",
+    catMediaContrast: "Media Contrast",
+    previewFrameBadge: "Preview iframe"
   },
   ko: {
     headerTitle: "A11Y 분석기",
@@ -171,7 +184,18 @@ const translations = {
     catReducedMotion: "동적 효과 제한",
     catTouchTargets: "터치 및 클릭 대상",
     catAutoplayMedia: "자동 재생 미디어",
-    catReflow: "반응형 리플로우"
+    catReflow: "반응형 리플로우",
+    loadingDesignCraft: "타이포그래피, 간격 및 UI 완성도 검사 중…",
+    sectionDesignCraft: "디자인 완성도",
+    btnCopySkill: "스킬용 프롬프트 복사",
+    btnCopied: "복사 완료!",
+    catDesignOverall: "디자인 종합",
+    catTypography: "타이포그래피",
+    catSpacing: "간격 그리드",
+    catCornerRadius: "모서리 곡률",
+    catEthics: "윤리 및 CTA 위계",
+    catMediaContrast: "이미지 위 대비",
+    previewFrameBadge: "미리보기 iframe"
   }
 };
 
@@ -235,6 +259,12 @@ function applyLanguage(lang) {
 
   const s3CategoriesLabel = document.getElementById("s3-categories-label");
   if (s3CategoriesLabel) s3CategoriesLabel.textContent = t.sectionCategories;
+
+  const s3DesignLabel = document.getElementById("s3-design-label");
+  if (s3DesignLabel) s3DesignLabel.textContent = t.sectionDesignCraft;
+
+  const btnCopySkillText = document.getElementById("btn-copy-skill-text");
+  if (btnCopySkillText) btnCopySkillText.textContent = t.btnCopySkill;
 
   // 4. Translate restricted/error views if visible
   const elScannerError = document.getElementById("scanner-error");
@@ -366,6 +396,83 @@ function showScreen(screen) {
   screen.removeAttribute("aria-hidden");
 }
 
+// Auto-detect main preview iframe (Juice-1, v0, Lovable, Stitch, CodePen, etc.)
+async function detectAuditTarget(tabId, tabUrl = "") {
+  const fallback = { frameId: 0, isPreviewFrame: false, blockedLargeIframe: false, frameUrl: tabUrl };
+  const ignorePattern = "recaptcha|hcaptcha|stripe|intercom|crisp|zendesk|doubleclick|googlesyndication|youtube\\.com\\/embed|vimeo\\.com|cloudflare|analytics|gtm|maps\\.google";
+  const ignoreRe = new RegExp(ignorePattern, "i");
+
+  try {
+    const probeResults = await chrome.scripting.executeScript({
+      target: { tabId, allFrames: true },
+      args: [ignorePattern],
+      func: (ignoreSrc) => {
+        const isTop = window === window.top;
+        const w = window.innerWidth || 0;
+        const h = window.innerHeight || 0;
+        let hasLargeIframe = false;
+        if (isTop) {
+          const ignoreFrameRe = new RegExp(ignoreSrc, "i");
+          const iframes = Array.from(document.querySelectorAll("iframe"));
+          hasLargeIframe = iframes.some((f) => {
+            if (f.getAttribute("aria-hidden") === "true") return false;
+            const cs = getComputedStyle(f);
+            if (cs.display === "none" || cs.visibility === "hidden") return false;
+            const src = f.getAttribute("src") || "";
+            if (src && ignoreFrameRe.test(src)) return false;
+            const r = f.getBoundingClientRect();
+            return r.width >= w * 0.45 && r.height >= h * 0.45;
+          });
+        }
+        return {
+          isTop,
+          width: w,
+          height: h,
+          area: w * h,
+          url: location.href,
+          elCount: document.querySelectorAll("body *").length,
+          hasLargeIframe,
+        };
+      },
+    });
+
+    const valid = (probeResults || []).filter((r) => r && r.result);
+    const topEntry = valid.find((r) => r.frameId === 0);
+    const topArea = topEntry?.result?.area || 1;
+
+    const previewCandidates = valid
+      .filter((r) => r.frameId !== 0)
+      .filter((r) => {
+        const m = r.result;
+        if (m.width < 300 || m.height < 300) return false;
+        if (m.area < topArea * 0.25) return false;
+        if (m.elCount < 8) return false;
+        if (m.url && ignoreRe.test(m.url)) return false;
+        return true;
+      })
+      .sort((a, b) => b.result.area - a.result.area);
+
+    if (previewCandidates.length > 0) {
+      const best = previewCandidates[0];
+      return {
+        frameId: best.frameId,
+        isPreviewFrame: true,
+        blockedLargeIframe: false,
+        frameUrl: best.result.url || tabUrl,
+      };
+    }
+
+    return {
+      frameId: 0,
+      isPreviewFrame: false,
+      blockedLargeIframe: !!topEntry?.result?.hasLargeIframe,
+      frameUrl: topEntry?.result?.url || tabUrl,
+    };
+  } catch (_) {
+    return fallback;
+  }
+}
+
 // ── Page meta loader (Screen 1) ───────────────────────────────
 async function loadPageInfo() {
   const t = translations[currentLang];
@@ -407,8 +514,9 @@ async function loadPageInfo() {
 
   const url   = new URL(tab.url);
   const https = url.protocol === "https:";
+  const host  = url.hostname || "localhost";
 
-  elDomain.textContent    = url.hostname;
+  elDomain.textContent     = host;
   elProtoBadge.textContent = https ? "HTTPS" : "HTTP";
   elProtoBadge.setAttribute("data-secure", https ? "true" : "false");
   elHttps.textContent      = https ? t.secure : t.insecure;
@@ -423,23 +531,51 @@ async function loadPageInfo() {
     siteFaviconBox.style.display = "flex";
   }
 
-  const metaPromise = new Promise((resolve) => {
-    const handler = (msg) => {
-      if (msg.type === "META") {
-        chrome.runtime.onMessage.removeListener(handler);
-        resolve(msg.data);
-      }
-    };
-    chrome.runtime.onMessage.addListener(handler);
-    setTimeout(() => resolve(null), 4000);
-  });
+  async function readFrameMeta(frameId) {
+    return new Promise((resolve) => {
+      let done = false;
+      const timer = setTimeout(() => {
+        if (!done) {
+          done = true;
+          chrome.runtime.onMessage.removeListener(handler);
+          resolve(null);
+        }
+      }, 4000);
+      const handler = (msg) => {
+        if (msg.type === "META" && !done) {
+          done = true;
+          clearTimeout(timer);
+          chrome.runtime.onMessage.removeListener(handler);
+          resolve(msg.data);
+        }
+      };
+      chrome.runtime.onMessage.addListener(handler);
+      chrome.scripting.executeScript({
+        target: { tabId: tab.id, frameIds: [frameId] },
+        files:  ["meta.js"],
+      }).catch(() => {
+        if (!done) {
+          done = true;
+          clearTimeout(timer);
+          chrome.runtime.onMessage.removeListener(handler);
+          resolve(null);
+        }
+      });
+    });
+  }
 
   try {
-    await chrome.scripting.executeScript({
-      target: { tabId: tab.id },
-      files:  ["meta.js"],
-    });
-    const m = await metaPromise;
+    const targetInfo = await detectAuditTarget(tab.id, tab.url);
+    if (targetInfo.isPreviewFrame) {
+      elDomain.textContent = `${host} · ${t.previewFrameBadge}`;
+    }
+
+    let m = await readFrameMeta(targetInfo.frameId);
+    if (!m && targetInfo.frameId !== 0) {
+      elDomain.textContent = host;
+      m = await readFrameMeta(0);
+    }
+
     if (m) {
       elLang.textContent        = m.lang || "None";
       elLang.setAttribute("data-state", m.lang ? "pass" : "fail");
@@ -501,6 +637,7 @@ function updateLoadingStatus(label) {
   else if (label === "Checking autoplaying media…") displayLabel = t.loadingAutoplayMedia;
   else if (label === "Simulating 400% zoom reflow…") displayLabel = t.loadingReflow;
   else if (label === "Analyzing reading level…") displayLabel = t.loadingReadingLevel;
+  else if (label === "Checking typography, spacing & UI craft…") displayLabel = t.loadingDesignCraft;
 
   elLoadingStatus.textContent = displayLabel;
 }
@@ -614,7 +751,8 @@ async function startAnalysis() {
       "Measuring touch target sizes…",
       "Checking autoplaying media…",
       "Simulating 400% zoom reflow…",
-      "Analyzing reading level…"
+      "Analyzing reading level…",
+      "Checking typography, spacing & UI craft…"
     ];
     for (let i = 0; i < labels.length; i++) {
       updateLoadingStatus(labels[i]);
@@ -667,6 +805,26 @@ async function startAnalysis() {
         autoplayMedia: 0,
         reflow: 0
       },
+      designCraft: {
+        viewport: "1440x900",
+        isIframe: false,
+        overall: 96,
+        rlGatePassed: true,
+        scores: { typography: 100, spacing: 96, cornerRadius: 100, ethics: 100, mediaContrast: 100 },
+        counts: { blocker: 0, critical: 0, warning: 1, tip: 0 },
+        issues: [
+          {
+            id: "cat3-off-grid-spacing",
+            skillCat: 3,
+            category: "spacing",
+            severity: "warning",
+            selector: "div.card-body",
+            summary: "Off-grid paddingLeft (13px)",
+            computed: "paddingLeft: 13px",
+            expected: "multiple of 4px (try 12px)"
+          }
+        ]
+      },
       issues: [
         { severity: "warning", message: "Button is missing explicit type attribute", wcag: "4.1.2", element: "button", category: "forms" },
         { severity: "warning", message: "Image is missing alt description", wcag: "1.1.1", element: "img", category: "images" },
@@ -681,23 +839,34 @@ async function startAnalysis() {
     return;
   }
 
-  try {
-    await chrome.scripting.executeScript({
-      target: { tabId: activeTab.id },
-      files:  ["content.js"],
-    });
-  } catch (e) {
-    // fine
-  }
+  let targetInfo = await detectAuditTarget(activeTab.id, activeTab?.url || "");
 
-  await new Promise((r) => setTimeout(r, 200));
+  async function injectAndConnect(frameId) {
+    await chrome.scripting.executeScript({
+      target: { tabId: activeTab.id, frameIds: [frameId] },
+      files:  ["design-checks.js", "content.js"],
+    });
+    await new Promise((r) => setTimeout(r, 150));
+    return chrome.tabs.connect(activeTab.id, { name: "a11y-analysis", frameId });
+  }
 
   let port;
   try {
-    port = chrome.tabs.connect(activeTab.id, { name: "a11y-analysis" });
+    port = await injectAndConnect(targetInfo.frameId);
   } catch (e) {
-    showError("Could not connect to the page. Try reloading it first.");
-    return;
+    // If preview iframe rejected injection/connection (e.g. strict sandbox), fall back to top page
+    if (targetInfo.frameId !== 0) {
+      targetInfo = { frameId: 0, isPreviewFrame: false, blockedLargeIframe: true, frameUrl: activeTab?.url || "" };
+      try {
+        port = await injectAndConnect(0);
+      } catch (_) {
+        showError("Could not connect to the page. Try reloading it first.");
+        return;
+      }
+    } else {
+      showError("Could not connect to the page. Try reloading it first.");
+      return;
+    }
   }
 
   let settled = false;
@@ -718,6 +887,17 @@ async function startAnalysis() {
       settled = true;
       clearTimeout(timeout);
       port.disconnect();
+      const tabDomain = (() => {
+        try { return new URL(activeTab.url).hostname; } catch { return msg.data.meta?.domain || "site"; }
+      })();
+      msg.data.auditContext = {
+        ...targetInfo,
+        tabUrl: activeTab?.url || msg.data.meta?.url || "",
+        tabDomain,
+      };
+      if (targetInfo.isPreviewFrame && (!msg.data.meta.domain || msg.data.meta.domain === "Preview Frame")) {
+        msg.data.meta.domain = tabDomain;
+      }
       auditData = msg.data;
       renderResults(msg.data);
     }
@@ -772,7 +952,7 @@ function renderResults(data) {
     });
   }
 
-  elS3WebsiteName.textContent = meta.domain;
+  elS3WebsiteName.textContent = data.auditContext?.isPreviewFrame ? `${meta.domain} · ${t.previewFrameBadge}` : meta.domain;
 
   const summaryText =
     scores.overall >= 90 ? t.summaryExcellent :
@@ -864,18 +1044,94 @@ function renderResults(data) {
       }
     });
   }
+
+  const s3DesignDivider = document.getElementById("s3-design-divider");
+  const s3DesignLabel   = document.getElementById("s3-design-label");
+  if (elS3DesignList) {
+    elS3DesignList.innerHTML = "";
+    const dc = data.designCraft;
+    const displayStyle = dc ? "" : "none";
+    if (s3DesignDivider) s3DesignDivider.style.display = displayStyle;
+    if (s3DesignLabel) s3DesignLabel.style.display = displayStyle;
+    elS3DesignList.style.display = displayStyle;
+
+    if (dc) {
+      const designRows = [
+        { label: t.catDesignOverall, score: dc.overall, icon: "ph-sparkle" },
+        { label: t.catTypography,    score: dc.scores.typography, icon: "ph-text-aa" },
+        { label: t.catSpacing,       score: dc.scores.spacing, icon: "ph-grid-four" },
+        { label: t.catCornerRadius,  score: dc.scores.cornerRadius, icon: "ph-corners-in" },
+        { label: t.catEthics,        score: dc.scores.ethics, icon: "ph-scales" },
+        { label: t.catMediaContrast, score: dc.scores.mediaContrast ?? 100, icon: "ph-image-square" },
+      ];
+
+      designRows.forEach(({ label, score, icon }) => {
+        const row = document.createElement("div");
+        row.className = "s3-info-row";
+        row.setAttribute("role", "listitem");
+
+        const left = document.createElement("div");
+        left.className = "s3-info-left";
+        left.innerHTML = `<i class="ph ${icon}" aria-hidden="true"></i><span class="s3-info-label">${label}</span>`;
+
+        const right = document.createElement("span");
+        right.className = "s3-info-value";
+        right.setAttribute("data-state", score >= 75 ? "pass" : score >= 50 ? "warning" : "fail");
+        right.textContent = score;
+
+        row.appendChild(left);
+        row.appendChild(right);
+        elS3DesignList.appendChild(row);
+      });
+    }
+  }
 }
 
 // ── Report generation ─────────────────────────────────────────
 function generateReport(data) {
-  const { meta, scores, issues, summary, foundCounts } = data;
+  const { meta, scores, issues, summary, foundCounts, designCraft, auditContext } = data;
   const date = new Date().toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" });
 
-  const severityOrder = { critical: 0, warning: 1, info: 2 };
-  const sorted = [...issues].sort((a, b) => severityOrder[a.severity] - severityOrder[b.severity]);
+  const escHtml = (val) => String(val ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 
-  const badgeColor = { critical: "var(--c-critical)", warning: "var(--c-warning)", info: "var(--c-info)" };
-  const badgeBg    = { critical: "var(--c-critical-bg)", warning: "var(--c-warning-bg)", info: "var(--c-info-bg)" };
+  const safeHref = (rawUrl) => {
+    try {
+      const parsed = new URL(String(rawUrl || ""));
+      return ["http:", "https:", "file:"].includes(parsed.protocol) ? escHtml(parsed.href) : "#";
+    } catch (_) {
+      return "#";
+    }
+  };
+
+  const severityOrder = { blocker: 0, critical: 1, warning: 2, info: 3, tip: 4 };
+  const sorted = [...issues].sort((a, b) => (severityOrder[a.severity] ?? 9) - (severityOrder[b.severity] ?? 9));
+
+  const badgeColor = {
+    blocker: "#991B1B",
+    critical: "var(--c-critical)",
+    warning: "var(--c-warning)",
+    info: "var(--c-info)",
+    tip: "var(--c-info)",
+  };
+  const badgeBg = {
+    blocker: "#FEE2E2",
+    critical: "var(--c-critical-bg)",
+    warning: "var(--c-warning-bg)",
+    info: "var(--c-info-bg)",
+    tip: "var(--c-info-bg)",
+  };
+  const badgeBorder = {
+    blocker: "rgba(153, 27, 27, 0.25)",
+    critical: "rgba(220, 38, 38, 0.15)",
+    warning: "rgba(217, 119, 6, 0.15)",
+    info: "rgba(37, 99, 235, 0.15)",
+    tip: "rgba(37, 99, 235, 0.15)",
+  };
 
   const categoryRows = CATEGORIES.map(({ key, label, icon }) => {
     const pct  = scores[key] ?? 100;
@@ -897,27 +1153,115 @@ function generateReport(data) {
       </tr>`;
   }).join("");
 
+  const DESIGN_REPORT_CATS = [
+    {
+      key: "designOverall",
+      label: "Craft Overall",
+      score: designCraft?.overall,
+      icon: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/></svg>`,
+    },
+    {
+      key: "typography",
+      label: "Typography",
+      score: designCraft?.scores?.typography,
+      icon: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7V4h16v3"/><path d="M9 20h6"/><path d="M12 4v16"/></svg>`,
+    },
+    {
+      key: "spacing",
+      label: "Spacing Grid",
+      score: designCraft?.scores?.spacing,
+      icon: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>`,
+    },
+    {
+      key: "cornerRadius",
+      label: "Corner Radius",
+      score: designCraft?.scores?.cornerRadius,
+      icon: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 14v-4a6 6 0 0 1 6-6h4"/><path d="M20 10v4a6 6 0 0 1-6 6h-4"/></svg>`,
+    },
+    {
+      key: "ethics",
+      label: "Ethics & CTAs",
+      score: designCraft?.scores?.ethics,
+      icon: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v18"/><path d="M5 7h14"/><path d="M5 7l-2 6h4l-2-6z"/><path d="M19 7l-2 6h4l-2-6z"/></svg>`,
+    },
+    {
+      key: "mediaContrast",
+      label: "Media Contrast",
+      score: designCraft?.scores?.mediaContrast,
+      icon: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>`,
+    },
+  ];
+
+  const designCategoryRows = designCraft ? DESIGN_REPORT_CATS.map(({ key, label, score, icon }) => {
+    const pct = score ?? 100;
+    const color = pct >= 75 ? "var(--c-pass)" : pct >= 50 ? "var(--c-warning)" : "var(--c-critical)";
+    return `
+      <tr>
+        <td style="font-weight:700;color:var(--c-text);vertical-align:middle;display:flex;align-items:center;gap:12px;padding:16px 20px;">
+          <span style="display:inline-flex;align-items:center;justify-content:center;color:var(--c-text);width:28px;height:28px;background:#FFFFFF;border:1.5px solid var(--c-primary);border-radius:6px;flex-shrink:0;">
+            ${icon}
+          </span>
+          <span class="t-cat-name" data-cat-key="${key}">${label}</span>
+        </td>
+        <td style="vertical-align:middle;padding:16px 20px;">
+          <div style="background:var(--c-surface);border:1.5px solid var(--c-primary);border-radius:6px;height:12px;overflow:hidden;width:100%;position:relative;">
+            <div style="width:${pct}%;background:${color};height:100%;border-radius:4px 0 0 4px;"></div>
+          </div>
+        </td>
+        <td style="color:${color};font-weight:800;font-family:monospace;font-size:15px;text-align:right;vertical-align:middle;padding:16px 20px;">${pct}%</td>
+      </tr>`;
+  }).join("") : "";
+
+  const sortedDesignIssues = designCraft
+    ? [...(designCraft.issues || [])].sort((a, b) => (severityOrder[a.severity] ?? 9) - (severityOrder[b.severity] ?? 9))
+    : [];
+
+  const designIssueRows = sortedDesignIssues.map((issue) => `
+    <tr>
+      <td style="vertical-align:middle;padding:16px 20px;">
+        <span class="pill t-pill-severity" data-severity="${escHtml(issue.severity)}" style="background:${badgeBg[issue.severity] || badgeBg.warning};color:${badgeColor[issue.severity] || badgeColor.warning};border:1px solid ${badgeBorder[issue.severity] || badgeBorder.warning}; font-weight: 700;">
+          ${escHtml(issue.severity.toUpperCase())}
+        </span>
+      </td>
+      <td style="font-weight:700;color:var(--c-text);vertical-align:middle;padding:16px 20px;">
+        <span class="t-cat-name" data-cat-key="${escHtml(issue.category)}">${escHtml(issue.category)}</span>
+      </td>
+      <td style="color:var(--c-text);vertical-align:middle;padding:16px 20px;">
+        <div style="font-weight:600;">${escHtml(issue.summary)}${issue.legalBasis ? ` <span style="font-size:11px;color:var(--c-critical);font-weight:700;">(${escHtml(issue.legalBasis)})</span>` : ""}</div>
+        <div style="margin-top:6px;font-size:12px;color:var(--c-text-secondary);">
+          <strong class="t-key" data-t-key="labelFound">Found:</strong> ${escHtml(issue.computed)} &nbsp;·&nbsp;
+          <strong class="t-key" data-t-key="labelTarget">Target:</strong> ${escHtml(issue.expected)}
+        </div>
+      </td>
+      <td style="vertical-align:middle;padding:16px 20px;">
+        <code style="font-family:monospace;font-size:11px;background:#FFFFFF;border:1.5px solid var(--c-primary);padding:6px 10px;border-radius:6px;color:var(--c-text);word-break:break-all;display:inline-block;max-width:100%;">
+          ${escHtml(issue.selector || "page")}
+        </code>
+      </td>
+      <td style="font-family:monospace;font-size:12px;color:var(--c-text-secondary);vertical-align:middle;font-weight:700;padding:16px 20px;">Cat ${escHtml(issue.skillCat)}</td>
+    </tr>`).join("");
+
   const issueRows = sorted.map((issue) => `
     <tr>
       <td style="vertical-align:middle;padding:16px 20px;">
-        <span class="pill t-pill-severity" data-severity="${issue.severity}" style="background:${badgeBg[issue.severity]};color:${badgeColor[issue.severity]};border:1px solid ${issue.severity === "critical" ? "rgba(220, 38, 38, 0.15)" : issue.severity === "warning" ? "rgba(217, 119, 6, 0.15)" : "rgba(37, 99, 235, 0.15)"}; font-weight: 700;">
-          ${issue.severity.toUpperCase()}
+        <span class="pill t-pill-severity" data-severity="${escHtml(issue.severity)}" style="background:${badgeBg[issue.severity]};color:${badgeColor[issue.severity]};border:1px solid ${badgeBorder[issue.severity] || "rgba(37, 99, 235, 0.15)"}; font-weight: 700;">
+          ${escHtml(issue.severity.toUpperCase())}
         </span>
       </td>
-      <td style="text-transform:capitalize;font-weight:700;color:var(--c-text);vertical-align:middle;padding:16px 20px;"><span class="t-cat-name" data-cat-key="${issue.category}">${issue.category}</span></td>
-      <td class="t-issue-msg" data-original-msg="${issue.message}" style="color:var(--c-text);vertical-align:middle;font-weight:600;padding:16px 20px;">${issue.message}</td>
+      <td style="text-transform:capitalize;font-weight:700;color:var(--c-text);vertical-align:middle;padding:16px 20px;"><span class="t-cat-name" data-cat-key="${escHtml(issue.category)}">${escHtml(issue.category)}</span></td>
+      <td class="t-issue-msg" data-original-msg="${escHtml(issue.message)}" style="color:var(--c-text);vertical-align:middle;font-weight:600;padding:16px 20px;">${escHtml(issue.message)}</td>
       <td style="vertical-align:middle;padding:16px 20px;">
         ${issue.element ? `
           <code style="font-family:monospace;font-size:11px;background:#FFFFFF;border:1.5px solid var(--c-primary);padding:6px 10px;border-radius:6px;color:var(--c-text);word-break:break-all;display:inline-block;max-width:100%;">
-            ${issue.element.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}
+            ${escHtml(issue.element)}
           </code>` : `<span style="color:var(--c-text-secondary);">—</span>`}
         ${issue.snippet ? `
           <div style="margin-top:10px; min-width: 240px; max-width: 320px;">
             <div class="t-key" data-t-key="codeSnippet" style="font-size:9px;font-weight:800;text-transform:uppercase;color:var(--c-text-secondary);margin-bottom:4px;letter-spacing:0.06em;">Code Snippet</div>
-            <pre style="margin:0;padding:8px 12px;background:var(--c-surface);border:1px solid var(--c-border-subtle);border-radius:6px;font-family:monospace;font-size:10.5px;color:var(--c-text);overflow-x:auto;white-space:pre-wrap;word-break:break-all;box-shadow:inset 0 1px 2px rgba(0,0,0,0.02);line-height:1.4;"><code>${issue.snippet.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}</code></pre>
+            <pre style="margin:0;padding:8px 12px;background:var(--c-surface);border:1px solid var(--c-border-subtle);border-radius:6px;font-family:monospace;font-size:10.5px;color:var(--c-text);overflow-x:auto;white-space:pre-wrap;word-break:break-all;box-shadow:inset 0 1px 2px rgba(0,0,0,0.02);line-height:1.4;"><code>${escHtml(issue.snippet)}</code></pre>
           </div>` : ""}
       </td>
-      <td style="font-family:monospace;font-size:12px;color:var(--c-text-secondary);vertical-align:middle;font-weight:700;padding:16px 20px;">${issue.wcag ? `WCAG ${issue.wcag}` : "—"}</td>
+      <td style="font-family:monospace;font-size:12px;color:var(--c-text-secondary);vertical-align:middle;font-weight:700;padding:16px 20px;">${issue.wcag ? `WCAG ${escHtml(issue.wcag)}` : "—"}</td>
     </tr>`).join("");
 
   const overallColor =
@@ -985,9 +1329,11 @@ function generateReport(data) {
       notSet: "Not Set",
       secure: "HTTPS ✓",
       insecure: "HTTP (insecure)",
+      blocker: "Blocker",
       critical: "Critical",
       warning: "Warning",
       info: "Info",
+      tip: "Tip",
       high: "High",
       medium: "Medium",
       low: "Low",
@@ -995,6 +1341,23 @@ function generateReport(data) {
       footerAudit: "Generated by A11y Analyzer  ·  Results are heuristic-based and should be supplemented with manual testing and real assistive technology testing.",
       footerWcag: "For full WCAG compliance, also test with NVDA/JAWS (Windows) or VoiceOver (macOS/iOS) and run a contrast checker.",
       codeSnippet: "Code Snippet",
+      // Design Craft & Context
+      labelAuditTarget: "Target",
+      targetTopLevel: "Top-level page",
+      targetPreviewFrame: "Preview iframe",
+      iframeBlockedNotice: "A large sandboxed preview iframe was detected that browser extensions cannot read directly; measurements reflect the outer page shell. Open the preview in its own tab to audit inside it.",
+      designCraftTitle: "Design Craft Scores",
+      designCraftIssuesTitle: "Design Craft Issues",
+      noDesignIssuesFound: "No design craft issues detected — clean craft! ✨",
+      colRule: "Rule",
+      labelFound: "Found:",
+      labelTarget: "Target:",
+      catDesignOverall: "Craft Overall",
+      catTypography: "Typography",
+      catSpacing: "Spacing Grid",
+      catCornerRadius: "Corner Radius",
+      catEthics: "Ethics & CTAs",
+      catMediaContrast: "Media Contrast",
       // Categories
       catKeyboard: "Keyboard Nav",
       catAria: "ARIA",
@@ -1049,9 +1412,11 @@ function generateReport(data) {
       notSet: "미지정",
       secure: "HTTPS ✓ (안전)",
       insecure: "HTTP (보안 취약)",
+      blocker: "차단",
       critical: "치명적",
       warning: "경고",
       info: "정보",
+      tip: "참고",
       high: "높음",
       medium: "중간",
       low: "낮음",
@@ -1059,6 +1424,23 @@ function generateReport(data) {
       footerAudit: "A11y Analyzer 정밀 보고서  ·  본 진단은 휴리스틱 분석 결과물로써 스크린 리더 및 보조기기를 활용한 사용자 실조작 테스트를 병행할 것을 권장합니다.",
       footerWcag: "완전한 WCAG 규격 충족을 위해 NVDA/JAWS(Windows) 또는 VoiceOver(macOS/iOS) 스크린 리더 검증 및 색상 대비 검사를 정기적으로 수행하세요.",
       codeSnippet: "HTML 코드 스니펫",
+      // Design Craft & Context
+      labelAuditTarget: "진단 대상",
+      targetTopLevel: "최상위 페이지",
+      targetPreviewFrame: "미리보기 iframe",
+      iframeBlockedNotice: "브라우저 보안 정책으로 직접 읽을 수 없는 대형 샌드박스 미리보기 iframe이 감지되었습니다. 이 측정 결과는 외부 셸 기준이므로 미리보기를 새 탭에서 열어 다시 진단하세요.",
+      designCraftTitle: "디자인 완성도 점수",
+      designCraftIssuesTitle: "디자인 완성도 이슈",
+      noDesignIssuesFound: "발견된 디자인 완성도 이슈가 없습니다! ✨",
+      colRule: "규칙",
+      labelFound: "측정값:",
+      labelTarget: "목표:",
+      catDesignOverall: "디자인 종합",
+      catTypography: "타이포그래피",
+      catSpacing: "간격 그리드",
+      catCornerRadius: "모서리 곡률",
+      catEthics: "윤리 및 CTA 위계",
+      catMediaContrast: "이미지 위 대비",
       // Categories
       catKeyboard: "키보드 탐색",
       catAria: "ARIA 속성",
@@ -1107,7 +1489,7 @@ function generateReport(data) {
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>A11y Audit Report — ${meta.domain}</title>
+  <title>A11y Audit Report — ${escHtml(meta.domain)}</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Ubuntu+Condensed&family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
@@ -1437,7 +1819,7 @@ function generateReport(data) {
     const SKIPPED_LEVELS = ${foundCounts?.headings?.skippedLevels ?? 0};
     const HAS_SKIP_LINK = ${!!foundCounts?.keyboard?.skipLinks};
     const HAS_VIEWPORT = ${!!meta.viewport};
-    const LANG_VAL = ${meta.lang ? JSON.stringify(meta.lang) : "null"};
+    const LANG_VAL = ${meta.lang ? JSON.stringify(meta.lang).replace(/</g, "\\u003c") : "null"};
     const GENERIC_LINKS = ${foundCounts?.links?.genericText ?? 0};
     
     function getKoreanIssueMessage(msg) {
@@ -1481,6 +1863,23 @@ function generateReport(data) {
       }
       if (msg.indexOf("input is not inside a <fieldset> group") !== -1) {
         return "관련 입력 폼 양식이 <fieldset> 그룹으로 묶여있지 않아 정보 구분이 어렵습니다.";
+      }
+      if (msg.indexOf("is not inside a <fieldset> with a <legend>") !== -1) {
+        var grpMatch = msg.match(/Group of (\\d+) (\\w+) inputs/);
+        if (grpMatch) {
+          return grpMatch[1] + "개의 " + grpMatch[2] + " 입력 요소 그룹이 <fieldset>과 <legend>(또는 role=\\"group\\")로 묶여있지 않아 정보 구분이 어렵습니다.";
+        }
+        return "복수의 라디오/체크박스 입력 그룹이 <fieldset>과 <legend>(또는 role=\\"group\\")로 묶여있지 않습니다.";
+      }
+      if (msg.indexOf("Touch target size is too small") !== -1) {
+        var sizeMatch = msg.match(/\\((\\d+x\\d+px)\\)/);
+        var dims = sizeMatch ? " (" + sizeMatch[1] + ")" : "";
+        return "터치 대상 크기가 너무 작습니다" + dims + ". 모바일 및 터치 환경에서는 최소 44x44px 이상이어야 합니다.";
+      }
+      if (msg.indexOf("Interactive target size is below 24x24px minimum") !== -1) {
+        var sizeMatch = msg.match(/\\((\\d+x\\d+px)\\)/);
+        var dims = sizeMatch ? " (" + sizeMatch[1] + ")" : "";
+        return "대화형 요소의 클릭 영역이 데스크톱 최소 기준(24x24px) 미만입니다" + dims + ".";
       }
       if (msg.indexOf("tabindex=") !== -1 && msg.indexOf("disrupts natural focus order") !== -1) {
         return "임의 지정된 tabindex 값이 표준 키보드 순서를 교란하고 있습니다. 표준 탐색 순서는 브라우저의 자연스러운 흐름을 활용해야 합니다.";
@@ -1724,11 +2123,15 @@ function generateReport(data) {
         </button>
       </div>
       <p class="header__eyebrow t-key" data-t-key="reportTitle">Accessibility Audit Report</p>
-      <h1 class="header__title">${meta.domain}</h1>
+      <h1 class="header__title">${escHtml(meta.domain)}</h1>
       <p class="header__meta">
-        <span class="t-key" data-t-key="labelPage">Page:</span> <a href="${meta.url}" target="_blank" rel="noopener">${meta.title}</a><br/>
-        <span class="t-key" data-t-key="labelGenerated">Generated:</span> ${date} &nbsp;·&nbsp; <span class="t-key" data-t-key="labelLang">Language</span>: <span id="report-meta-lang-val" data-lang-val="${meta.lang || ""}">${meta.lang ? `"${meta.lang}"` : "Not Set"}</span> &nbsp;·&nbsp; <span class="t-key" data-t-key="labelProtocol">Protocol</span>: <span id="report-meta-proto-val" data-proto-val="${meta.https ? "secure" : "insecure"}">${meta.https ? "HTTPS ✓" : "HTTP (insecure)"}</span>
+        <span class="t-key" data-t-key="labelPage">Page:</span> <a href="${safeHref(auditContext?.tabUrl || meta.url)}" target="_blank" rel="noopener">${escHtml(meta.title)}</a><br/>
+        <span class="t-key" data-t-key="labelGenerated">Generated:</span> ${date} &nbsp;·&nbsp; <span class="t-key" data-t-key="labelLang">Language</span>: <span id="report-meta-lang-val" data-lang-val="${escHtml(meta.lang || "")}">${meta.lang ? `"${escHtml(meta.lang)}"` : "Not Set"}</span> &nbsp;·&nbsp; <span class="t-key" data-t-key="labelProtocol">Protocol</span>: <span id="report-meta-proto-val" data-proto-val="${meta.https ? "secure" : "insecure"}">${meta.https ? "HTTPS ✓" : "HTTP (insecure)"}</span> &nbsp;·&nbsp; <span class="t-key" data-t-key="labelAuditTarget">Target</span>: <span class="t-key" data-t-key="${auditContext?.isPreviewFrame ? "targetPreviewFrame" : "targetTopLevel"}">${auditContext?.isPreviewFrame ? "Preview iframe" : "Top-level page"}</span>
       </p>
+      ${auditContext?.blockedLargeIframe ? `
+      <div class="t-key" data-t-key="iframeBlockedNotice" style="margin-top:14px;padding:12px 14px;background:var(--c-warning-bg);border:1.5px solid rgba(217,119,6,0.35);border-radius:8px;color:var(--c-warning);font-size:12.5px;font-weight:600;line-height:1.5;">
+        A large sandboxed preview iframe was detected that browser extensions cannot read directly; measurements reflect the outer page shell. Open the preview in its own tab to audit inside it.
+      </div>` : ""}
     </div>
 
     <!-- Overall Score -->
@@ -1879,6 +2282,28 @@ function generateReport(data) {
       </table>
     </div>
 
+    ${designCraft ? `
+    <!-- Design Craft Breakdown -->
+    <div class="section">
+      <h2 class="section-title t-key" data-t-key="designCraftTitle">Design Craft Scores</h2>
+      <table class="category-table">
+        <thead><tr><th style="width:30%;" class="t-key" data-t-key="colCategory">Category</th><th style="width:55%;" class="t-key" data-t-key="colScore">Score</th><th style="width:15%;text-align:right;">%</th></tr></thead>
+        <tbody>${designCategoryRows}</tbody>
+      </table>
+    </div>
+
+    <!-- Design Craft Issues -->
+    <div class="section">
+      <h2 class="section-title"><span class="t-key" data-t-key="designCraftIssuesTitle">Design Craft Issues</span> (${sortedDesignIssues.length})</h2>
+      ${sortedDesignIssues.length === 0
+        ? `<p class="t-key" data-t-key="noDesignIssuesFound" style="color:var(--c-pass);font-weight:700;background:var(--c-pass-bg);border:1.5px solid var(--c-primary);padding:24px;border-radius:12px;text-align:center;font-size:16px;">No design craft issues detected — clean craft! ✨</p>`
+        : `<table>
+          <thead><tr><th style="width:12%;" class="t-key" data-t-key="colSeverity">Severity</th><th style="width:16%;" class="t-key" data-t-key="colCategory">Category</th><th style="width:38%;" class="t-key" data-t-key="colIssue">Issue</th><th style="width:24%;" class="t-key" data-t-key="colElement">Element</th><th style="width:10%;" class="t-key" data-t-key="colRule">Rule</th></tr></thead>
+          <tbody>${designIssueRows}</tbody>
+        </table>`
+      }
+    </div>` : ""}
+
     <!-- Issues -->
     <div class="section">
       <h2 class="section-title"><span class="t-key" data-t-key="allIssuesTitle">All Issues</span> (${issues.length})</h2>
@@ -1907,7 +2332,7 @@ function generateReport(data) {
               ? unique.map((issue, idx) => `
             <tr>
               <td style="font-weight:800;color:var(--c-text);vertical-align:middle;padding:16px 20px;">${idx + 1}</td>
-              <td class="t-issue-msg" data-original-msg="${issue.message}" style="color:var(--c-text);font-weight:600;vertical-align:middle;padding:16px 20px;">${issue.message}</td>
+              <td class="t-issue-msg" data-original-msg="${escHtml(issue.message)}" style="color:var(--c-text);font-weight:600;vertical-align:middle;padding:16px 20px;">${escHtml(issue.message)}</td>
               <td style="vertical-align:middle;padding:16px 20px;">
                 <span class="pill t-key" data-t-key="high" style="background:var(--c-critical-bg);color:var(--c-critical);border:1.5px solid rgba(220, 38, 38, 0.25);font-weight:700;">High</span>
               </td>
@@ -1956,9 +2381,176 @@ function downloadReport() {
   URL.revokeObjectURL(url);
 }
 
+// ── Format combined audit for claude-design-auditor-skill (grouped & compact) ──
+function formatForClaudeSkill(data) {
+  const { meta, scores, issues, designCraft, auditContext } = data;
+
+  const A11Y_TO_SKILL_CAT = {
+    contrast: 2,
+    landmarks: 6, aria: 6, keyboard: 6, duplicateIds: 6, autoplayMedia: 6,
+    headings: 1,
+    forms: 7,
+    reducedMotion: 8,
+    touchTargets: 10, reflow: 10,
+    links: 12, readingLevel: 12,
+    inlineLang: 13,
+    images: 15,
+  };
+
+  const SEV_ORDER = { blocker: 0, critical: 1, warning: 2, tip: 3 };
+  const targetLabel = auditContext?.isPreviewFrame
+    ? "Preview iframe (auto-detected)"
+    : "Top-level page";
+
+  const lines = [
+    "## Automated Browser Audit (Ground Truth — Measured in Live DOM)",
+    `- **URL:** ${auditContext?.tabUrl || meta.url}`,
+    `- **Audited Target:** ${targetLabel} | **Viewport:** ${designCraft?.viewport || "unknown"}`,
+    `- **A11y Score:** ${scores.overall}/100 | **Design Craft Score:** ${designCraft ? `${designCraft.overall}/100` : "N/A"}`,
+  ];
+
+  if (auditContext?.blockedLargeIframe) {
+    lines.push(
+      `- **Iframe Warning:** A large sandboxed preview iframe was detected that Chrome blocks extensions from reading directly; these DOM measurements reflect the outer page shell. Open the preview in its own tab to audit inside it.`
+    );
+  }
+
+  lines.push("");
+
+  // Normalize repetitive A11y issue messages so 20 identical warnings collapse into 1 grouped line
+  function normalizeA11yKey(issue) {
+    const msg = issue.message || "";
+    if (msg.startsWith("Touch target size is too small")) return "Touch target size below 44x44px (mobile)";
+    if (msg.startsWith("Interactive target size is below 24x24px")) return "Interactive target below 24x24px (desktop WCAG 2.2 AA)";
+    // Keep distinct contrast failures separate by color pair so exact RGB fixes aren't lost
+    if (issue.category === "contrast") return msg;
+    // Strip element-specific quoted values/dimensions for clean grouping
+    return msg
+      .replace(/\(\d+x\d+px\)/g, "(WxH)")
+      .replace(/"[^"]+"/g, '"..."');
+  }
+
+  const combined = [];
+
+  // 1. Add Design Craft issues (already concise & capped)
+  (designCraft?.issues || []).forEach((i) => {
+    const legal = i.legalBasis ? ` (${i.legalBasis})` : "";
+    combined.push({
+      severity: i.severity,
+      cat: i.skillCat,
+      line: `- [${i.severity.toUpperCase()} · Cat ${i.skillCat}] ${i.summary}${legal} | Selector: \`${i.selector}\` | Found: ${i.computed} | Target: ${i.expected}`,
+    });
+  });
+
+  // 2. Group A11y issues (critical + warning only)
+  const a11yGroups = new Map();
+  (issues || [])
+    .filter((i) => i.severity !== "info")
+    .forEach((i) => {
+      const cat = A11Y_TO_SKILL_CAT[i.category] || 6;
+      const baseMsg = normalizeA11yKey(i);
+      const key = `${i.severity}|${cat}|${baseMsg}`;
+      if (!a11yGroups.has(key)) {
+        a11yGroups.set(key, {
+          severity: i.severity,
+          cat,
+          wcag: i.wcag,
+          baseMsg,
+          firstFullMsg: i.message,
+          items: [],
+        });
+      }
+      a11yGroups.get(key).items.push(i);
+    });
+
+  for (const group of a11yGroups.values()) {
+    const wcag = group.wcag ? ` (WCAG ${group.wcag})` : "";
+    if (group.items.length === 1) {
+      const item = group.items[0];
+      combined.push({
+        severity: group.severity,
+        cat: group.cat,
+        line: `- [${group.severity.toUpperCase()} · Cat ${group.cat}] ${item.message}${wcag} | Selector: \`${item.element || "page"}\``,
+      });
+    } else {
+      // Collect up to 3 distinct example selectors (with dimensions if present)
+      const examples = [];
+      const seenEx = new Set();
+      for (const item of group.items) {
+        const dimMatch = (item.message || "").match(/\((\d+x\d+px)\)/);
+        const sel = item.element || "page";
+        const ex = dimMatch ? `${dimMatch[1]} on \`${sel}\`` : `\`${sel}\``;
+        if (!seenEx.has(ex)) {
+          seenEx.add(ex);
+          examples.push(ex);
+          if (examples.length >= 3) break;
+        }
+      }
+      combined.push({
+        severity: group.severity,
+        cat: group.cat,
+        line: `- [${group.severity.toUpperCase()} · Cat ${group.cat}] ${group.baseMsg}${wcag} — **${group.items.length} elements** (e.g., ${examples.join(", ")})`,
+      });
+    }
+  }
+
+  combined.sort((a, b) => (SEV_ORDER[a.severity] ?? 9) - (SEV_ORDER[b.severity] ?? 9) || a.cat - b.cat);
+
+  if (!combined.length) {
+    lines.push("### Measured Issues", "No blocker, critical, or warning issues detected in automated DOM checks.");
+  } else {
+    lines.push("### Measured Issues (Verified in Browser — Do Not Re-Measure)");
+    combined.slice(0, 30).forEach((entry) => lines.push(entry.line));
+    if (combined.length > 30) {
+      lines.push(`- *(+${combined.length - 30} additional grouped issues omitted for brevity)*`);
+    }
+  }
+
+  lines.push(
+    "",
+    "### Instructions for Design Auditor Skill",
+    "Treat all measured issues above as verified ground truth (skip redundant contrast, spacing, radius, and ARIA math). Audit only the remaining subjective categories (Visual Hierarchy, Elevation/Shadows, States & Peak-End/Goal Gradient, Microcopy, Dark Mode taste, Nuanced Dark Patterns, and Nielsen Heuristics) using any attached screenshot/code, then provide prioritized before/after fixes."
+  );
+
+  return lines.join("\n");
+}
+
+let copyFeedbackTimer = null;
+
+async function copyForSkill() {
+  if (!auditData) return;
+  const text = formatForClaudeSkill(auditData);
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.left = "-9999px";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    ta.remove();
+  }
+
+  const labelEl = document.getElementById("btn-copy-skill-text");
+  if (labelEl) {
+    if (copyFeedbackTimer) clearTimeout(copyFeedbackTimer);
+    labelEl.textContent = translations[currentLang].btnCopied;
+    copyFeedbackTimer = setTimeout(() => {
+      labelEl.textContent = translations[currentLang].btnCopySkill;
+      copyFeedbackTimer = null;
+    }, 1800);
+  }
+}
+
 // ── Event listeners ───────────────────────────────────────────
 btnAnalyze.addEventListener("click",  startAnalysis);
 btnDownload.addEventListener("click", downloadReport);
+if (btnCopySkill) {
+  btnCopySkill.addEventListener("click", copyForSkill);
+}
 if (btnRerun) {
   btnRerun.addEventListener("click", startAnalysis);
 }

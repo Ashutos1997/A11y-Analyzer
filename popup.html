@@ -301,13 +301,26 @@
 
       <!-- Category score rows list (populated by JS) -->
       <div class="s3-categories" id="s3-categories-list" role="list" aria-label="Category scores"></div>
+
+      <!-- Design Craft section -->
+      <div class="s3-divider" id="s3-design-divider" aria-hidden="true"></div>
+      <div class="s3-section-label" id="s3-design-label">Design Craft</div>
+      <div class="s3-categories" id="s3-design-list" role="list" aria-label="Design craft scores"></div>
     </div>
 
     <!-- Divider -->
     <div class="s3-divider" aria-hidden="true"></div>
 
+    <!-- Copy for Claude Design Skill (reuses .s3-actions-section for exact horizontal alignment) -->
+    <div class="s3-actions-section" style="padding-bottom: 0;">
+      <button class="s3-secondary-btn" id="btn-copy-skill" style="width: 100%; justify-content: center;" aria-label="Copy measured audit report for Claude Design Auditor skill">
+        <i class="ph ph-sparkle s3-secondary-btn__icon" aria-hidden="true"></i>
+        <span id="btn-copy-skill-text">Copy for Skill</span>
+      </button>
+    </div>
+
     <!-- Actions Section — Re-audit & Download Report -->
-    <div class="s3-actions-section">
+    <div class="s3-actions-section" style="padding-top: 8px;">
       <button class="s3-secondary-btn" id="btn-rerun" aria-label="Re-run accessibility audit on the current page">
         <i class="ph ph-arrows-clockwise s3-secondary-btn__icon" aria-hidden="true"></i>
         <span id="btn-rerun-text">Re-audit</span>
